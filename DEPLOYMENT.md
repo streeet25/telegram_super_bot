@@ -9,7 +9,51 @@ The previous host `root@5.61.91.77` was rechecked on 2026-11-01: its service is
 inactive/disabled, with no bot container or `bot.rb` process. Do not start that
 retired instance or update its credentials; the active consumer is on `2.24.29.59`.
 
-## Active release — YouTube up to five minutes and reaction routing (2026-11-06)
+## Active release — recover feed startup after network failures (2026-11-19)
+
+`videomorph:feed-retry-20261119`, pinned as
+`sha256:14816631ed01a20f75e782a9f0aad6d92fd769359304cad857867c01d8864f9c`,
+adds source commit `aa0fa63` to the YouTube image below. The commit was pushed to
+GitHub before deployment. Dependencies, environment, cookies, mounts and all
+seven state files were preserved.
+
+Diagnosis on November 19 confirmed that the November 18 process logged
+`Video feed disabled: Faraday::TimeoutError` at `18:38:33 UTC`. Its `/privacy`
+reply said the feed was disabled; the channel target, state and administrator
+permissions were still valid. The old one-shot initializer never retried after
+that transient failure, so per-video publication controls disappeared.
+
+The feed now initializes in one background worker on a dedicated HTTP connection
+with 20-second request and 5-second connection timeouts. Network failures and
+429/5xx responses retry with 5–300 second exponential backoff, respecting longer
+Telegram `retry_after` values. `/privacy` distinguishes pending reconnection from
+a permanent disablement. Invalid state, missing permissions and permanent API
+rejections fail closed without a state reset. Once ready, the existing store and
+publisher are retained: ambiguous sends still become `uncertain`, never retried
+by the startup supervisor. Links received without feed context during an outage
+are not backfilled; resend them after recovery for new publication buttons.
+
+The final image passed 226 Ruby tests, 33 Python tests, six native Telegram
+serialization smokes and one real yt-dlp/ffmpeg merge smoke without network or
+production-state mounts. The new native smoke simulates a timeout, 503 and 429,
+then verifies real Telegram types, recovered `/privacy` and button attachment,
+preserved opt-outs/bans/published receipts, and no unauthorized publication or
+reset on corrupt state. No real Telegram test messages or announcements were sent.
+
+Rollout succeeded at `2026-11-19 12:43:38 UTC`. Private snapshots and sanitized
+rollout, suite and health reports are retained at
+`/etc/videomorph/runtime-backups/feed-retry-20261119T124337Z/`.
+Post-start `getMe` confirmed the same bot; service, media workers and feed were
+ready. The new process logged exactly one feed enable event, no connection retry
+was needed on this healthy start, and startup/polling-conflict markers were absent
+with `NRestarts=0`. Runtime source hashes matched the commit. Temporary build and
+test files were removed after verification. The prior image and backup remain.
+
+Rollback may pin the retained YouTube image below and restart through systemd.
+No state migration or snapshot restoration is needed; never overwrite newer
+activity with old state. That image retains the one-shot initialization bug.
+
+## Previous release — YouTube up to five minutes and reaction routing (2026-11-06)
 
 `videomorph:youtube-5min-20261106`, pinned as
 `sha256:df7469c3d93c0cca9d3d00aa54a77da903331184e2b9c9eb1f44168897d54c3b`,
@@ -260,7 +304,7 @@ anonymous-first behavior.
 - Cookies file: `/etc/videomorph/cookies/cookies.txt` on the host, available at `/run/videomorph/cookies.txt` inside the container
 - The cookies directory is mounted read-write because yt-dlp updates its cookie jar. Keep the file mode `0600`, owned by the container user `10001:10001`.
 - Supervisor: `videomorph.service`, which runs `/usr/local/libexec/videomorph-run.py`
-- The launcher pins the active image by digest, as recorded above. The preceding `videomorph:upload413-20261101` image supports the current state schema and is the immediate rollback target. The retained GIF image also supports this state, but needs the upload-cap precaution recorded above. Older Twitter-text/Instagram/clean-caption images do not support animation publication: follow the GIF downgrade precautions below before using them. Pre-button images additionally require the unpublished-control migration.
+- The launcher pins the active image by digest, as recorded above. The preceding `videomorph:youtube-5min-20261106` image supports the current state schema and is the immediate rollback target. Upload413 and GIF images also support this state but lack regular YouTube handling; GIF additionally needs the upload-cap precaution recorded above. Older Twitter-text/Instagram/clean-caption images do not support animation publication: follow the GIF downgrade precautions below before using them. Pre-button images additionally require the unpublished-control migration.
 
 The clean-caption release no longer appends publication status to video captions,
 including after publication, cancellation, consent or a duplicate result. Controls
