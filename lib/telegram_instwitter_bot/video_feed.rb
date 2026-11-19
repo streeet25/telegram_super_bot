@@ -8,6 +8,7 @@ require 'uri'
 require 'thread'
 require_relative 'video_fingerprint'
 require_relative 'youtube'
+require_relative 'video_feed_connection'
 
 class VideoFeedError < StandardError; end
 
@@ -409,39 +410,6 @@ def video_feed
   @video_feed
 end
 
-def start_video_feed(bot)
-  target = ENV['VIDEO_FEED_CHANNEL'].to_s.strip
-  return if target.empty?
-
-  chat = bot.api.get_chat(chat_id: target)
-  raise VideoFeedError, 'Feed destination must be a channel' unless chat.type == 'channel'
-
-  member = bot.api.get_chat_member(chat_id: chat.id, user_id: bot.api.get_me.id)
-  unless member.status == 'administrator' && member.can_post_messages && member.can_delete_messages
-    raise VideoFeedError, 'Feed bot needs publish and delete administrator permissions'
-  end
-  # Separate connection from polling/download replies; bound publication time.
-  api = Telegram::Bot::Api.new(TOKEN)
-  api.connection.options.timeout = 20
-  api.connection.options.open_timeout = 5
-  @video_feed = VideoFeed.new(path: 'video_feed.json', api: api, channel_id: chat.id, username: chat.username)
-  worker = Thread.new do
-    loop do
-      begin
-        @video_feed.process_next
-      rescue => e
-        puts "Video feed worker error: #{e.class}"
-      end
-      sleep 2
-    end
-  end
-  puts 'Video feed enabled: all groups, private chats with consent, anonymous publications'
-  worker
-rescue => e
-  @video_feed = nil
-  puts "Video feed disabled: #{e.class}"
-end
-
 def video_feed_submitter(message)
   return nil if message.respond_to?(:has_protected_content) && message.has_protected_content
   return nil if message.respond_to?(:is_automatic_forward) && message.is_automatic_forward
@@ -575,7 +543,7 @@ def handle_video_feed_privacy_command(bot, message, text)
   if video_feed
     send_video_feed_privacy(bot, message.chat.id, message.from.id)
   else
-    safe_send_message(bot, message.chat.id, 'Лента сейчас отключена. Видео не публикуются.')
+    safe_send_message(bot, message.chat.id, video_feed_unavailable_message)
   end
   true
 end

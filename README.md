@@ -213,6 +213,18 @@ screenshots and reassembled history are not feed submissions. Old history is not
 backfilled. Protected content, bots, automatic discussion forwards and the feed
 channel itself are excluded.
 
+Feed initialization runs in a single background worker with its own HTTP
+connection (20-second request timeout, 5-second connect timeout). Startup network
+failures and Telegram 429/5xx responses retry automatically after 5, 10, 20, 40,
+80, 160, then 300 seconds; a longer Telegram `retry_after` is honored. Polling and
+downloads continue meanwhile. `/privacy` explains that reconnection is pending.
+Invalid configuration, missing channel permissions, corrupt state and permanent
+API rejections fail closed without resetting data. Once connected, the same store
+and publisher are kept; this recovery does not retry ambiguous publications.
+Links received while the feed was unavailable are not published retroactively;
+resend a link after recovery to get its publication controls. Existing preferences,
+bans, receipts, queued work and manual-only GIF controls are preserved.
+
 Group submissions participate by default. In private chat, `/start`, `/privacy`,
 or the first link shows an inline choice. Private submissions are excluded until
 the person opts in. Consent on the prompt attached to a new link includes that
@@ -356,6 +368,8 @@ Tests (the smoke scripts use a network-disabled Faraday test adapter):
 ```sh
 ruby test/video_feed_test.rb
 ruby test/video_feed_controls_test.rb
+ruby test/video_feed_connection_test.rb
+bundle exec ruby test/video_feed_connection_telegram_smoke.rb
 ruby test/video_link_choices_test.rb
 ruby test/link_controls_announcement_test.rb
 ruby test/video_fingerprint_test.rb # Includes generated ffmpeg fixtures; no network.
