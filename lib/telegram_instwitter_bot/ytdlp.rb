@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'media_errors'
+require_relative 'ytdlp_rate_limit'
 
 def find_executable(executable_name)
   ENV["PATH"].split(File::PATH_SEPARATOR).each do |dir|
@@ -304,6 +305,7 @@ def ytdlp_download_failure_message(error_output, source_name:)
 end
 
 def probe_ytdlp_media_info(ytdlp_path, post_url, cookie_args, require_success: false, source_name: "этого источника", extra_args: [])
+  ytdlp_rate_limiter(source_name)&.check!
   cmd = [
     ytdlp_path,
     "--no-playlist",
@@ -328,6 +330,7 @@ def probe_ytdlp_media_info(ytdlp_path, post_url, cookie_args, require_success: f
   unless result.status&.success?
     error_output = command_error_output(result)
     puts "yt-dlp metadata error: #{error_output}" unless error_output.empty?
+    ytdlp_rate_limiter(source_name)&.reject_if_limited!(error_output)
     raise MediaWithoutVideo, "Пост без видео, пропускаю." if ytdlp_no_video?(error_output)
     if require_success
       raise YtdlpExtractionFailed.new(
@@ -423,6 +426,7 @@ def download_video_with_ytdlp(
   extra_args: [],
   use_cookies: true
 )
+  ytdlp_rate_limiter(source_name)&.check!
   ytdlp_path = find_executable("yt-dlp")
   unless ytdlp_path
     raise MediaDownloadBlocked, "yt-dlp не найден в PATH, поэтому видео скачать нельзя." if require_success
@@ -467,6 +471,8 @@ def download_video_with_ytdlp(
   download_limit_hit = false
 
   format_candidates.each do |format|
+    # Another media worker may have encountered 429 since our metadata probe.
+    ytdlp_rate_limiter(source_name)&.check!
     tmp_dir = Dir.mktmpdir(tmp_prefix)
     output_template = File.join(tmp_dir, "%(id)s.%(ext)s")
     cmd = [
@@ -509,12 +515,12 @@ def download_video_with_ytdlp(
     unless result.status&.success?
       error_output = command_error_output(result)
       puts "yt-dlp error (format #{format}): #{error_output}" unless error_output.empty?
+      FileUtils.remove_entry(tmp_dir) if Dir.exist?(tmp_dir)
+      ytdlp_rate_limiter(source_name)&.reject_if_limited!(error_output)
       if ytdlp_no_video?(error_output)
-        FileUtils.remove_entry(tmp_dir) if Dir.exist?(tmp_dir)
         raise MediaWithoutVideo, "Пост без видео, пропускаю."
       end
       last_error_output = error_output unless error_output.empty?
-      FileUtils.remove_entry(tmp_dir) if Dir.exist?(tmp_dir)
       next
     end
 

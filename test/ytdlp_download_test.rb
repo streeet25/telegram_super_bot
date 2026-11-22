@@ -13,11 +13,14 @@ class MediaWithoutVideo < StandardError; end unless defined?(MediaWithoutVideo)
 YTDLP_PROBE_TIMEOUT_SECONDS = 20 unless defined?(YTDLP_PROBE_TIMEOUT_SECONDS)
 YTDLP_DOWNLOAD_TIMEOUT_SECONDS = 90 unless defined?(YTDLP_DOWNLOAD_TIMEOUT_SECONDS)
 YTDLP_MAX_FILESIZE_BYTES = 96 * 1024 * 1024 unless defined?(YTDLP_MAX_FILESIZE_BYTES)
+ENABLE_INSTAGRAM_LEGACY_FETCH = false unless defined?(ENABLE_INSTAGRAM_LEGACY_FETCH)
 
 class YtdlpDownloadTest < Minitest::Test
   def setup
     @saved_format = ENV.delete('YTDLP_FORMAT')
     @calls, @dirs, @upload_limits = [], [], []
+    @now = 100.0
+    @limiter = YtdlpRateLimiter.new('Instagram', clock: -> { @now })
   end
 
   def teardown
@@ -25,19 +28,34 @@ class YtdlpDownloadTest < Minitest::Test
     @dirs.each { |dir| FileUtils.remove_entry(dir) if Dir.exist?(dir) }
   end
 
-  def download(outcome = :success, use_cookies: true, extra_args: [], source_name: 'test', info: { 'id' => 'fixture' }, &metadata_block)
+  def download(outcome = :success, use_cookies: true, extra_args: [], source_name: 'test', info: { 'id' => 'fixture' }, instagram_wrapper: false, &metadata_block)
     runner = lambda do |*args, **limits|
       @calls << [args, limits]
+      current_outcome = outcome.is_a?(Array) ? outcome.shift : outcome
+      raise 'Unexpected extra yt-dlp call' unless current_outcome
       if (index = args.index('-o'))
         file = args[index + 1].sub('%(id)s.%(ext)s', 'fixture.mp4')
         @dirs << File.dirname(file)
-        File.write(file, 'merged fixture') unless outcome == :filesize_skip
-        output = [:filesize_error, :filesize_skip].include?(outcome) ? 'File is larger than max-filesize' : ''
-        OpenStruct.new(status: OpenStruct.new(success?: [:success, :filesize_skip].include?(outcome)), stdout: output, stderr: '',
-                       timed_out: outcome == :timeout, limit_exceeded: outcome == :limit)
+        File.write(file, 'merged fixture') unless current_outcome == :filesize_skip
+        output = [:filesize_error, :filesize_skip].include?(current_outcome) ? 'File is larger than max-filesize' : ''
+        output = 'HTTP Error 429: Too Many Requests' if current_outcome == :download_429
+        if current_outcome == :other_worker_429
+          begin
+            @limiter.reject_if_limited!('HTTP Error 429')
+          rescue YtdlpRateLimited
+            # A different worker's failure while our request was in flight.
+          end
+        end
+        OpenStruct.new(status: OpenStruct.new(success?: [:success, :filesize_skip].include?(current_outcome)), stdout: output, stderr: '',
+                       timed_out: current_outcome == :timeout, limit_exceeded: current_outcome == :limit)
       else
-        OpenStruct.new(status: OpenStruct.new(success?: outcome != :probe_error), stdout: JSON.generate(info),
-                       stderr: outcome == :probe_error ? 'HTTP Error 400: Bad Request' : '', timed_out: false)
+        error = case current_outcome
+                when :probe_error then 'HTTP Error 400: Bad Request'
+                when :probe_429 then 'HTTP Error 429: Too Many Requests'
+                else ''
+                end
+        OpenStruct.new(status: OpenStruct.new(success?: error.empty?), stdout: JSON.generate(info),
+                       stderr: error, timed_out: false)
       end
     end
     stub(:find_executable, '/usr/bin/yt-dlp') do
@@ -48,8 +66,14 @@ class YtdlpDownloadTest < Minitest::Test
               stub(:download_dir_limit_bytes, 300 * 1024 * 1024) do
                 stub(:prepare_video_for_telegram, ->(file, limit) { @upload_limits << limit; file }) do
                   stub(:run_command_with_limits, runner) do
-                    download_video_with_ytdlp('https://example.invalid/post', 'yt_formats_', require_success: true,
-                                             use_cookies: use_cookies, extra_args: extra_args, source_name: source_name, &metadata_block)
+                    stub(:ytdlp_rate_limiter, ->(source) { @limiter if source == 'Instagram' }) do
+                      if instagram_wrapper
+                        download_instagram_video_with_ytdlp('https://www.instagram.com/reel/fixture/')
+                      else
+                        download_video_with_ytdlp('https://example.invalid/post', 'yt_formats_', require_success: true,
+                                                 use_cookies: use_cookies, extra_args: extra_args, source_name: source_name, &metadata_block)
+                      end
+                    end
                   end
                 end
               end
@@ -134,6 +158,68 @@ class YtdlpDownloadTest < Minitest::Test
     assert_raises(YtdlpExtractionFailed) { download(:format_error) }
     assert_equal default_ytdlp_formats.size, @dirs.size
     @dirs.each { |dir| refute Dir.exist?(dir) }
+  end
+
+  def test_metadata_429_starts_cooldown_without_download_and_recovers_after_expiry
+    error = assert_raises(YtdlpRateLimited) { download(:probe_429, source_name: 'Instagram') }
+    refute_kind_of YtdlpExtractionFailed, error
+    assert_equal 120, error.retry_after
+    assert_equal 1, @calls.size
+    assert_empty @dirs
+    @now += 30
+    error = assert_raises(YtdlpRateLimited) { download(source_name: 'Instagram') }
+    assert_equal 90, error.retry_after
+    assert_equal 1, @calls.size
+    @now += 90
+    assert File.file?(download(source_name: 'Instagram'))
+    assert_equal 3, @calls.size
+  end
+
+  def test_download_429_stops_format_fallback_and_cleans_partial_file
+    assert_raises(YtdlpRateLimited) { download(:download_429, source_name: 'Instagram') }
+    assert_equal 2, @calls.size
+    assert_equal 1, @dirs.size
+    refute Dir.exist?(@dirs.first)
+    assert_raises(YtdlpRateLimited) { download(source_name: 'Instagram') }
+    assert_equal 2, @calls.size
+  end
+
+  def test_another_workers_429_prevents_next_format_request
+    assert_raises(YtdlpRateLimited) { download(:other_worker_429, source_name: 'Instagram') }
+    assert_equal 2, @calls.size
+    assert_equal 1, @dirs.size
+    refute Dir.exist?(@dirs.first)
+  end
+
+  def test_instagram_cooldown_does_not_block_other_providers
+    assert_raises(YtdlpRateLimited) { download(:probe_429, source_name: 'Instagram') }
+    assert File.file?(download(source_name: 'Twitter/X'))
+    assert File.file?(download(source_name: 'YouTube'))
+    assert File.file?(download(source_name: 'Threads'))
+  end
+
+  def test_full_instagram_path_stops_at_anonymous_metadata_429
+    assert_raises(YtdlpRateLimited) { download([:probe_429], instagram_wrapper: true) }
+    assert_equal 1, @calls.size
+    refute_includes @calls.first.first, '--cookies'
+  end
+
+  def test_full_instagram_path_stops_at_first_download_429
+    assert_raises(YtdlpRateLimited) { download([:success, :download_429], instagram_wrapper: true) }
+    assert_equal 2, @calls.size
+    @calls.each { |args, _| refute_includes args, '--cookies' }
+    assert_equal 1, @dirs.size
+    refute Dir.exist?(@dirs.first)
+  end
+
+  def test_authenticated_429_remains_a_rate_limit_and_starts_cooldown
+    error = assert_raises(YtdlpRateLimited) { download([:probe_error, :probe_429], instagram_wrapper: true) }
+    assert_match(/429/, error.message)
+    assert_equal 2, @calls.size
+    refute_includes @calls.first.first, '--cookies'
+    assert_includes @calls.last.first, '--cookies'
+    assert_raises(YtdlpRateLimited) { download(instagram_wrapper: true) }
+    assert_equal 2, @calls.size
   end
 
   def test_ytdlp_filesize_error_is_not_an_authenticated_retry_candidate

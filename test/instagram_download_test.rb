@@ -107,6 +107,18 @@ class InstagramDownloadTest < Minitest::Test
     end
   end
 
+  def test_rate_limit_never_falls_back_to_credentials_or_legacy
+    with_legacy do
+      stub(:find_executable, '/bin/yt-dlp') do
+        failure = YtdlpRateLimited.new('Instagram', retry_after: 120)
+        with_attempts([failure], cookie_args: -> { flunk '429 must not consult credentials' }) do |calls|
+          assert_same failure, assert_raises(YtdlpRateLimited) { download_instagram_video(URL) }
+          assert_equal 1, calls.size
+        end
+      end
+    end
+  end
+
   def test_unexpected_failure_does_not_trigger_authentication
     with_attempts([IOError.new('Local disk error')]) do |calls|
       assert_raises(IOError) { download_instagram_video_with_ytdlp(URL) }

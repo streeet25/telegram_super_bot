@@ -185,6 +185,18 @@ reaches the chat. A known Instagram audience restriction remains visible even if
 the authenticated fallback returns an uninformative HTTP 400. This does not change
 Instagram account settings or guarantee access to restricted posts.
 
+An explicit Instagram HTTP 429 stops the current attempt immediately: no quality
+fallback, cookie retry or legacy fetch. Partial download files are removed. A
+shared, thread-safe 120-second cooldown prevents new Instagram requests across
+media workers; it is checked before metadata and each format attempt. Users see
+the remaining pause and are asked to resend afterwards. There is no sleeping
+worker, automatic replay or delayed publication. Other providers are unaffected.
+Only a new observed 429 extends the pause, not incoming links; already in-flight
+requests may still finish. The monotonic cooldown is process-local and is reset
+on restart. This reduces excess requests but cannot guarantee Instagram access
+after two minutes, repair rejected cookies, or bypass a server-side restriction.
+Run `ruby test/ytdlp_rate_limit_test.rb` for cooldown/concurrency coverage.
+
 The shared downloader prefers combined MP4 files, then merges separate video and
 audio tracks with ffmpeg. It can also download genuinely silent videos, but never
 selects an audio-only format. Height/size/time limits and the first-video-only rule
