@@ -9,7 +9,53 @@ The previous host `root@5.61.91.77` was rechecked on 2026-11-01: its service is
 inactive/disabled, with no bot container or `bot.rb` process. Do not start that
 retired instance or update its credentials; the active consumer is on `2.24.29.59`.
 
-## Active release — recover feed startup after network failures (2026-11-19)
+## Active release — Instagram HTTP 429 cooldown (2026-11-22)
+
+`videomorph:instagram-429-20261122`, pinned as
+`sha256:c9d93832831b23bcbc661b2e744a44bf11b7fe7e751e42069cc054940ee6390b`,
+adds source commit `f2eae3e` to the feed-retry image below. The commit was pushed
+to GitHub before deployment. Dependencies, environment, cookies, mounts and all
+seven state files were preserved. yt-dlp remains `2026.10.26`; the existing
+45-second metadata timeout was not changed by this release.
+
+The reported reel `Df-ezO_x6yP` logged HTTP 429 from Instagram, repeated requests
+for different formats, then HTTP 400 during authenticated fallback. An explicit
+Instagram 429 now stops format, cookie and legacy fallback immediately and
+removes partial files. A thread-safe, monotonic, process-local 120-second cooldown
+is shared across media workers and checked before metadata and format attempts.
+Incoming links do not extend it; new observed 429 responses do. Already in-flight
+requests may complete. Other providers are unaffected. Users see the remaining
+pause and must resend afterwards: no sleeping worker, queued replay or automatic
+publication is added. Restart resets this in-memory cooldown.
+
+The final image passed 240 Ruby tests, 33 Python tests, six native Telegram
+serialization smokes and one real yt-dlp/ffmpeg merge smoke in 25 commands, with
+network disabled and no production-state mounts. Regression coverage includes
+metadata/download/authenticated 429, no cookie/legacy fallback, partial-file
+cleanup, shared worker state, expiry without extending the pause and unaffected
+other providers. No real Telegram test messages or announcements were sent.
+
+The exact reported URL downloaded locally without cookies using yt-dlp
+`2026.10.26` (13.04 seconds, 3,358,878 bytes). The candidate's isolated server-side
+check still received 429: exactly one failed metadata command, no download
+attempt and no authenticated fallback, with the new 120-second pause message.
+That check used a private temporary copy of the cookie jar and sent nothing to
+Telegram. Successful downloading from the production server is **not confirmed**;
+this release prevents excess retries, not Instagram's restriction itself, and
+does not establish that the configured authenticated session is valid.
+
+Rollout succeeded at `2026-11-22 11:28:20 UTC`. Private state/environment/cookie/
+launcher snapshots and sanitized test/live-check/rollout reports are retained at
+`/etc/videomorph/runtime-backups/instagram429-20261122T112819Z/`.
+Post-start checks confirmed the same bot, environment and mounts, all seven valid
+JSON state files and matching source hashes. Service, media workers and feed were
+ready, with one feed enable event, no startup error markers and `NRestarts=0`.
+
+Rollback may pin the retained feed-retry image below and restart through systemd.
+No state migration or snapshot restoration is needed; preserve newer activity.
+That rollback removes the Instagram 429 cooldown and restores the excess retries.
+
+## Previous release — recover feed startup after network failures (2026-11-19)
 
 `videomorph:feed-retry-20261119`, pinned as
 `sha256:14816631ed01a20f75e782a9f0aad6d92fd769359304cad857867c01d8864f9c`,
@@ -304,7 +350,7 @@ anonymous-first behavior.
 - Cookies file: `/etc/videomorph/cookies/cookies.txt` on the host, available at `/run/videomorph/cookies.txt` inside the container
 - The cookies directory is mounted read-write because yt-dlp updates its cookie jar. Keep the file mode `0600`, owned by the container user `10001:10001`.
 - Supervisor: `videomorph.service`, which runs `/usr/local/libexec/videomorph-run.py`
-- The launcher pins the active image by digest, as recorded above. The preceding `videomorph:youtube-5min-20261106` image supports the current state schema and is the immediate rollback target. Upload413 and GIF images also support this state but lack regular YouTube handling; GIF additionally needs the upload-cap precaution recorded above. Older Twitter-text/Instagram/clean-caption images do not support animation publication: follow the GIF downgrade precautions below before using them. Pre-button images additionally require the unpublished-control migration.
+- The launcher pins the active image by digest, as recorded above. The preceding `videomorph:feed-retry-20261119` image supports the current state schema and is the immediate rollback target. The YouTube image also supports this state but lacks feed reconnection. Upload413 and GIF images additionally lack regular YouTube handling; GIF needs the upload-cap precaution recorded above. Older Twitter-text/Instagram/clean-caption images do not support animation publication: follow the GIF downgrade precautions below before using them. Pre-button images additionally require the unpublished-control migration.
 
 The clean-caption release no longer appends publication status to video captions,
 including after publication, cancellation, consent or a duplicate result. Controls
