@@ -39,15 +39,45 @@ def validate_youtube_duration!(value)
   end
 end
 
+def validate_youtube_metadata!(info)
+  duration = Float(info['duration']) rescue nil
+  # A confirmed overlong clip takes precedence over all extraction warnings.
+  # Unknown duration must still fail closed, but not hide a known access/live cause.
+  validate_youtube_duration!(duration) if duration && duration.finite? && duration.positive?
+  if live_media_info?(info)
+    raise MediaDownloadBlocked, 'Трансляции и live-видео YouTube не скачиваю, включая записи трансляций.'
+  end
+
+  # --ignore-no-formats-error also returns storyboard/audio-only metadata. Those
+  # are useful for the duration gate but must never reach the download stage.
+  candidates = Array(info['formats'])
+  candidates = [info] if candidates.empty?
+  playable = candidates.any? do |format|
+    codec = format['vcodec'].to_s
+    !codec.empty? && codec != 'none' &&
+      !%w[mhtml html].include?(format['ext'].to_s) &&
+      format['protocol'].to_s != 'mhtml' && !format['url'].to_s.empty?
+  end
+  reason = info['videomorph_youtube_failure_reason']
+  if !playable && %w[authentication unavailable rate_limited challenge].include?(reason)
+    raise MediaDownloadBlocked, ytdlp_youtube_failure_message('', reason: reason)
+  end
+  validate_youtube_duration!(duration)
+  unless playable
+    raise MediaDownloadBlocked, ytdlp_youtube_failure_message('', reason: :formats_unavailable)
+  end
+end
+
 def download_youtube_video(link)
   reference = youtube_video_reference(link)
   raise MediaDownloadBlocked, 'Пришли ссылку на отдельное YouTube-видео, не на канал или плейлист.' unless reference
 
-  path = download_video_with_ytdlp(reference[:url], 'yt_video_', require_success: true, source_name: 'YouTube') do |info|
-    # The shared downloader checks live/video/size limits first. This stricter
-    # provider-specific ceiling must not change limits for other providers.
-    validate_youtube_duration!(info['duration'])
-  end
+  executable = find_executable('yt-dlp-youtube') || find_executable('yt-dlp')
+  path = download_video_with_ytdlp(
+    reference[:url], 'yt_video_', require_success: true, source_name: 'YouTube',
+    ytdlp_executable: executable, probe_extra_args: ['--ignore-no-formats-error'],
+    metadata_validator: method(:validate_youtube_metadata!)
+  )
   # Do not trust rounded upload metadata or a stale extractor duration.
   validate_youtube_duration!(probe_media_streams(path)&.dig('format', 'duration'))
   path

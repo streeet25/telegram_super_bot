@@ -120,6 +120,19 @@ Shorts receipts. Repeated variants in one message are merged before consent, wit
 `-` taking precedence. The same publication controls, privacy, 30-second delay,
 49 MiB upload cap and compression apply. Run `ruby test/youtube_video_test.rb`.
 
+YouTube prefers the dedicated `yt-dlp-youtube` executable when installed, falling
+back to `yt-dlp` in development environments. Its metadata-only probe tolerates
+missing formats so the five-minute duration check runs first, even for a page
+that only exposes preview/storyboard images. Unknown duration, streams and short
+clips without playable video formats remain blocked. The relaxed metadata flag
+is never passed to the actual media download. YouTube extraction failures report
+provider-specific access, format or challenge explanations; other providers keep
+their current executables, extraction policies and limits.
+Successful YouTube metadata probes retain only a typed warning category, not raw
+stderr or signed URLs. If only previews remain, that category explains the failure
+after the duration check; partial warnings do not block available video formats.
+Failed YouTube probes and downloads also log only that category, never raw stderr.
+
 Twitter/X text/photo-only posts are silently skipped, including ordinary external
 links and article-preview cards: the downloader does not follow those links to
 look for a video on another site. Native videos, GIFs and real player cards keep

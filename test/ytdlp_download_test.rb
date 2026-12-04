@@ -28,7 +28,8 @@ class YtdlpDownloadTest < Minitest::Test
     @dirs.each { |dir| FileUtils.remove_entry(dir) if Dir.exist?(dir) }
   end
 
-  def download(outcome = :success, use_cookies: true, extra_args: [], source_name: 'test', info: { 'id' => 'fixture' }, instagram_wrapper: false, &metadata_block)
+  def download(outcome = :success, use_cookies: true, extra_args: [], source_name: 'test', info: { 'id' => 'fixture' }, instagram_wrapper: false,
+               probe_extra_args: [], metadata_validator: nil, ytdlp_executable: nil, probe_warning: nil, &metadata_block)
     runner = lambda do |*args, **limits|
       @calls << [args, limits]
       current_outcome = outcome.is_a?(Array) ? outcome.shift : outcome
@@ -55,7 +56,7 @@ class YtdlpDownloadTest < Minitest::Test
                 else ''
                 end
         OpenStruct.new(status: OpenStruct.new(success?: error.empty?), stdout: JSON.generate(info),
-                       stderr: error, timed_out: false)
+                       stderr: error.empty? ? probe_warning.to_s : error, timed_out: false)
       end
     end
     stub(:find_executable, '/usr/bin/yt-dlp') do
@@ -71,7 +72,9 @@ class YtdlpDownloadTest < Minitest::Test
                         download_instagram_video_with_ytdlp('https://www.instagram.com/reel/fixture/')
                       else
                         download_video_with_ytdlp('https://example.invalid/post', 'yt_formats_', require_success: true,
-                                                 use_cookies: use_cookies, extra_args: extra_args, source_name: source_name, &metadata_block)
+                                                 use_cookies: use_cookies, extra_args: extra_args, source_name: source_name,
+                                                 probe_extra_args: probe_extra_args, metadata_validator: metadata_validator,
+                                                 ytdlp_executable: ytdlp_executable, &metadata_block)
                       end
                     end
                   end
@@ -108,6 +111,54 @@ class YtdlpDownloadTest < Minitest::Test
     assert File.file?(file)
     assert_equal [{ 'id' => 'fixture' }], infos
     assert_equal 2, @calls.size
+  end
+
+  def test_optional_runtime_and_probe_only_flags_do_not_leak_into_download
+    validator_infos = []
+    download(ytdlp_executable: '/isolated/yt-dlp', probe_extra_args: ['--ignore-no-formats-error'],
+             metadata_validator: ->(info) { validator_infos << info; assert_equal 1, @calls.size })
+    assert_equal [{ 'id' => 'fixture' }], validator_infos
+    assert_equal ['/isolated/yt-dlp'] * 2, @calls.map { |args, _| args.first }
+    assert_includes @calls.first.first, '--ignore-no-formats-error'
+    refute_includes @calls.last.first, '--ignore-no-formats-error'
+  end
+
+  def test_default_runtime_and_probe_policy_are_unchanged
+    download
+    @calls.each do |args, _|
+      assert_equal '/usr/bin/yt-dlp', args.first
+      refute_includes args, '--ignore-no-formats-error'
+      assert_includes args, '--no-warnings'
+    end
+  end
+
+  def test_successful_youtube_probe_retains_only_typed_warning_reason
+    captured = []
+    download(source_name: 'YouTube',
+             info: { 'id' => 'fixture', 'videomorph_youtube_failure_reason' => 'untrusted upstream value' },
+             probe_warning: 'WARNING: n challenge solving failed https://example.invalid/?token=fixture_secret',
+             metadata_validator: ->(info) { captured << info })
+    assert_equal [{ 'id' => 'fixture', 'videomorph_youtube_failure_reason' => 'challenge' }], captured
+    refute_match(/fixture_secret|https:|untrusted/, JSON.generate(captured))
+    refute_includes @calls.first.first, '--no-warnings'
+    assert_includes @calls.last.first, '--no-warnings'
+  end
+
+  def test_unclassified_youtube_warning_cannot_preserve_spoofed_internal_reason
+    captured = []
+    download(source_name: 'YouTube', info: { 'id' => 'fixture', 'videomorph_youtube_failure_reason' => 'challenge' },
+             probe_warning: 'Unrelated warning', metadata_validator: ->(info) { captured << info })
+    assert_equal [{ 'id' => 'fixture' }], captured
+  end
+
+  def test_other_provider_probe_warning_does_not_change_metadata_or_flags
+    %w[Instagram Twitter/X Threads].each do |source|
+      captured = []
+      download(source_name: source, probe_warning: 'WARNING: n challenge solving failed',
+               metadata_validator: ->(info) { captured << info })
+      assert_equal [{ 'id' => 'fixture' }], captured
+      assert_includes @calls[-2].first, '--no-warnings'
+    end
   end
 
   def test_twitter_gif_uses_animation_upload_size_limit_but_regular_video_does_not

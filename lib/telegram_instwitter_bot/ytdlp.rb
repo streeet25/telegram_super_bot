@@ -276,8 +276,49 @@ def ytdlp_filesize_failure?(error_output)
   error_output.to_s.match?(/File is larger than max-filesize|larger than max-filesize|maximum file size/i)
 end
 
+def ytdlp_youtube_failure_reason(error_output)
+  output = error_output.to_s
+  # Missing GVS PO tokens produce a hypothetical warning, not an observed 403.
+  # Remove only that conditional phrase; any actual access error still counts.
+  access_output = output.gsub(/\bmay yield HTTP Error 403\b/i, '')
+  if output.match?(/HTTP Error 429|Too Many Requests|rate-limited by YouTube/i)
+    :rate_limited
+  # A client warning merely mentioning cookies is not an authentication error.
+  # Keep this narrower than the legacy helper used by other providers.
+  elsif access_output.match?(/\bsign[ -]in\b|\blog[ -]in\b|\blogin required\b|\bauthentication (?:is )?required\b|\b(?:unauthorized|forbidden)\b|HTTP Error (?:401|403)|\bcookies?\b[^\n]*(?:expired|no longer valid|invalid)/i)
+    :authentication
+  elsif output.match?(/YouTube is requiring a captcha challenge before playback/i)
+    :challenge
+  elsif output.match?(/video (?:is )?unavailable|video not found|private video|has been removed|not available in your country/i)
+    :unavailable
+  elsif output.match?(/challenge solving failed|Error solving .*challenge|signature (?:extraction|solving) failed|nsig extraction failed|addOnDisposeCallback/i)
+    :challenge
+  elsif output.match?(/Requested format is not available|No video formats|Only images are available/i)
+    :formats_unavailable
+  end
+end
+
+def ytdlp_youtube_failure_message(error_output, reason: nil)
+  case (reason || ytdlp_youtube_failure_reason(error_output)).to_s
+  when 'rate_limited'
+    'YouTube временно ограничил запросы с сервера. Попробуй позже.'
+  when 'authentication'
+    'YouTube требует вход или подтверждение доступа к ролику. Не удалось скачать его с текущей сессией.'
+  when 'challenge'
+    'Не удалось обработать проверку YouTube. Видео пока недоступно загрузчику; попробуй позже.'
+  when 'formats_unavailable'
+    'YouTube не отдал доступные видеоформаты для этого ролика. Попробуй позже.'
+  when 'unavailable'
+    'YouTube-видео недоступно для скачивания: проверь, что ролик открыт и доступен в регионе сервера.'
+  else
+    'Не удалось получить видео из YouTube. Сервис не отдал необходимые данные; попробуй позже.'
+  end
+end
+
 def ytdlp_metadata_failure_message(error_output, source_name:)
-  if ytdlp_failure_reason(error_output, source_name: source_name) == :audience_restricted
+  if source_name == 'YouTube'
+    ytdlp_youtube_failure_message(error_output)
+  elsif ytdlp_failure_reason(error_output, source_name: source_name) == :audience_restricted
     'Instagram ограничил доступ к этому ролику для части аудитории. Не удалось скачать видео с доступными настройками доступа.'
   elsif source_name == 'Threads'
     'Не удалось прочитать пост Threads. Он может быть закрыт, удалён или временно недоступен. Попробуй прямую ссылку вида threads.com/@имя/post/код.'
@@ -289,7 +330,9 @@ def ytdlp_metadata_failure_message(error_output, source_name:)
 end
 
 def ytdlp_download_failure_message(error_output, source_name:)
-  if ytdlp_failure_reason(error_output, source_name: source_name) == :audience_restricted
+  if source_name == 'YouTube' && !ytdlp_filesize_failure?(error_output)
+    ytdlp_youtube_failure_message(error_output)
+  elsif ytdlp_failure_reason(error_output, source_name: source_name) == :audience_restricted
     ytdlp_metadata_failure_message(error_output, source_name: source_name)
   elsif ytdlp_auth_failure?(error_output)
     if source_name == 'Threads'
@@ -312,7 +355,9 @@ def probe_ytdlp_media_info(ytdlp_path, post_url, cookie_args, require_success: f
     # A post can expose several media entries (including a quoted post). Keep the
     # extractor's first entry instead of later choosing a downloaded file by name.
     "--playlist-items", "1",
-    "--no-warnings",
+    # A successful metadata-only YouTube probe may still report why it only
+    # found storyboards. Keep those warnings for classification, not display.
+    *(source_name == 'YouTube' ? [] : ['--no-warnings']),
     "--no-progress",
     "--dump-json",
     "--skip-download",
@@ -329,9 +374,14 @@ def probe_ytdlp_media_info(ytdlp_path, post_url, cookie_args, require_success: f
 
   unless result.status&.success?
     error_output = command_error_output(result)
-    puts "yt-dlp metadata error: #{error_output}" unless error_output.empty?
+    unless error_output.empty?
+      logged_error = source_name == 'YouTube' ? "YouTube: #{ytdlp_youtube_failure_reason(error_output) || :unknown}" : error_output
+      puts "yt-dlp metadata error: #{logged_error}"
+    end
     ytdlp_rate_limiter(source_name)&.reject_if_limited!(error_output)
-    raise MediaWithoutVideo, "Пост без видео, пропускаю." if ytdlp_no_video?(error_output)
+    if source_name != 'YouTube' && ytdlp_no_video?(error_output)
+      raise MediaWithoutVideo, "Пост без видео, пропускаю."
+    end
     if require_success
       raise YtdlpExtractionFailed.new(
         ytdlp_metadata_failure_message(error_output, source_name: source_name),
@@ -342,7 +392,15 @@ def probe_ytdlp_media_info(ytdlp_path, post_url, cookie_args, require_success: f
     return nil
   end
 
-  parse_ytdlp_json(result.stdout)
+  info = parse_ytdlp_json(result.stdout)
+  if info && source_name == 'YouTube'
+    # Never forward raw stderr (which may contain signed URLs/account details),
+    # and do not trust an upstream field using our reserved internal name.
+    info.delete('videomorph_youtube_failure_reason')
+    reason = ytdlp_youtube_failure_reason(result.stderr)
+    info['videomorph_youtube_failure_reason'] = reason.to_s if reason
+  end
+  info
 end
 
 def live_media_info?(info)
@@ -424,10 +482,13 @@ def download_video_with_ytdlp(
   source_name: "этого источника",
   format_candidates: nil,
   extra_args: [],
+  probe_extra_args: [],
+  metadata_validator: nil,
+  ytdlp_executable: nil,
   use_cookies: true
 )
   ytdlp_rate_limiter(source_name)&.check!
-  ytdlp_path = find_executable("yt-dlp")
+  ytdlp_path = ytdlp_executable || find_executable("yt-dlp")
   unless ytdlp_path
     raise MediaDownloadBlocked, "yt-dlp не найден в PATH, поэтому видео скачать нельзя." if require_success
 
@@ -441,14 +502,20 @@ def download_video_with_ytdlp(
     cookie_args,
     require_success: require_success,
     source_name: source_name,
-    extra_args: extra_args
+    extra_args: [*extra_args, *probe_extra_args]
   )
   unless media_info
-    raise YtdlpExtractionFailed, "Не удалось получить метаданные видео через yt-dlp." if require_success
+    if require_success
+      message = source_name == 'YouTube' ? ytdlp_youtube_failure_message('') : "Не удалось получить метаданные видео через yt-dlp."
+      raise YtdlpExtractionFailed, message
+    end
 
     return nil
   end
 
+  # YouTube can expose duration even when format extraction fails. Its stricter
+  # duration gate must run before the shared no-video/global-duration checks.
+  metadata_validator.call(media_info) if metadata_validator
   validate_ytdlp_media_info!(media_info)
   yield media_info if block_given?
   upload_limit = YTDLP_MAX_FILESIZE_BYTES
@@ -514,10 +581,16 @@ def download_video_with_ytdlp(
 
     unless result.status&.success?
       error_output = command_error_output(result)
-      puts "yt-dlp error (format #{format}): #{error_output}" unless error_output.empty?
+      unless error_output.empty?
+        logged_error = source_name == 'YouTube' ? "YouTube: #{ytdlp_youtube_failure_reason(error_output) || :unknown}" : error_output
+        puts "yt-dlp error (format #{format}): #{logged_error}"
+      end
       FileUtils.remove_entry(tmp_dir) if Dir.exist?(tmp_dir)
       ytdlp_rate_limiter(source_name)&.reject_if_limited!(error_output)
       if ytdlp_no_video?(error_output)
+        if source_name == 'YouTube'
+          raise YtdlpExtractionFailed, ytdlp_youtube_failure_message(error_output)
+        end
         raise MediaWithoutVideo, "Пост без видео, пропускаю."
       end
       last_error_output = error_output unless error_output.empty?

@@ -1,0 +1,19 @@
+# build_youtube.py verifies this locally available release against its image ID.
+# A bare image ID in FROM is not a portable registry/BuildKit reference.
+ARG BASE_IMAGE=videomorph:instagram-429-20261122
+FROM ${BASE_IMAGE}
+
+USER root
+COPY deploy/ /opt/app/deploy/
+# Prepare wheelhouse using the hash-locked requirements; build with network none.
+COPY wheelhouse/ /tmp/youtube-wheels/
+RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-index --no-deps \
+    --require-hashes --find-links=/tmp/youtube-wheels \
+    --target=/opt/youtube-packages -r /opt/app/deploy/requirements-youtube.txt \
+    && rm -rf /tmp/youtube-wheels
+COPY deploy/yt-dlp-youtube /usr/local/bin/yt-dlp-youtube
+RUN chmod 0755 /usr/local/bin/yt-dlp-youtube
+COPY --chown=10001:10001 lib/telegram_instwitter_bot/youtube.rb lib/telegram_instwitter_bot/ytdlp.rb /opt/app/lib/telegram_instwitter_bot/
+COPY --chown=10001:10001 test/youtube_video_test.rb test/ytdlp_download_test.rb test/youtube_runtime_smoke.py test/youtube_build_test.py /opt/app/test/
+COPY --chown=10001:10001 README.md /opt/app/README.md
+USER 10001:10001

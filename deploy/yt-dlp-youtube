@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+# Isolate only yt-dlp/EJS; reuse the pinned image's Python dependencies and Node.
+# Never upgrade /opt/venv or the yt-dlp executable used by other providers.
+export PYTHONPATH=/opt/youtube-packages
+exec /opt/venv/bin/python -m yt_dlp --js-runtimes node:/opt/venv/lib/python3.11/site-packages/playwright/driver/node "$@"
