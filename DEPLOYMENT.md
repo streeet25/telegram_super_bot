@@ -9,7 +9,60 @@ The previous host `root@5.61.91.77` was rechecked on 2026-11-01: its service is
 inactive/disabled, with no bot container or `bot.rb` process. Do not start that
 retired instance or update its credentials; the active consumer is on `2.24.29.59`.
 
-## Active release — Instagram HTTP 429 cooldown (2026-11-22)
+## Active release — YouTube extraction and metadata diagnostics (2026-12-04)
+
+`videomorph:youtube-fix-20261204`, pinned as
+`sha256:f81275d3f43e41452b8eb242445c81131d609c72331a19d6dd86f518bfea558a`,
+contains source commit `616c6a59fb9cef265d6df3a4acd8223f8e817ee1`, pushed to
+GitHub before deployment. It layers the reviewed YouTube files and a separate,
+hash-locked yt-dlp `2026.11.23` / EJS `0.8.0` installation over the retained
+Instagram cooldown image below. YouTube uses `yt-dlp-youtube`; the original
+yt-dlp `2026.10.26`, other providers' plugins/dependencies and Node `v24.21.0`
+remain unchanged. See [the reproducible build instructions](deploy/README.youtube.md).
+
+The reported Shorts `XNFV7z2G_Ew` reproduced the old extractor's JavaScript
+`addOnDisposeCallback` failure, leaving only storyboard formats. The pinned
+YouTube update fixes that upstream incompatibility. Metadata probes now tolerate
+missing formats only to inspect duration/access information; actual downloads
+never use that relaxation. Known durations over 300 seconds are rejected before
+media download. Unknown/nonfinite duration and live/archive streams remain
+blocked, and the downloaded file's duration is checked again. Specific access,
+CAPTCHA/challenge and rate-limit failures get useful YouTube explanations;
+failed YouTube probes/downloads log classified reasons, not raw signed URLs.
+
+The final immutable image passed 272 Ruby tests, 36 Python tests, six native
+Telegram serialization smokes, one real yt-dlp/ffmpeg merge smoke and one runtime
+isolation smoke: 27 commands, no failures/skips, no network or production-state
+mounts in the offline suite. Independent `task_verifier` approval and built-in
+Code Review were obtained before rollout. All review findings were fixed and the
+affected changes rechecked; the final review had no blocking findings. Additional
+independent checks covered ten duration/access priority combinations and
+`YTDLP_FORMAT=best`. No Telegram test messages or announcements were sent.
+
+The final image downloaded the exact Shorts from the production server as a
+37.227-second, 2,797,380-byte H.264/AAC Telegram-ready MP4. The long example
+`m5nuau0ZH4s` (2836 seconds) was rejected with the five-minute message after one
+metadata probe and zero media downloads. Both checks cleaned up their temporary
+files and used only a private disposable cookie copy, never writable bot state.
+This verifies downloading/conversion, not a real Telegram upload or universal
+availability of all YouTube videos.
+
+Rollout succeeded at `2026-12-04 13:33:30 UTC`. Private snapshots of the seven
+state files, credentials, environment and launcher, plus the approval manifest,
+test/live/review/verifier reports and rollback-capable rollout script are retained
+at `/etc/videomorph/runtime-backups/youtube-fix-20261204T133329Z/`.
+The atomic launcher update preserved bot identity, environment, cookie/state
+mounts and all seven valid JSON stores. Source hashes matched all 12 reviewed
+build inputs. Service, media workers and feed were ready with exactly one feed
+enable event, no startup error markers and `NRestarts=0`. The existing 45-second
+metadata timeout, privacy/publication controls and pending-update policy were
+not changed.
+
+Rollback may pin the retained Instagram cooldown image below and restart through
+systemd. No state migration/restoration is needed; never overwrite newer user
+activity with old snapshots. That rollback removes this YouTube runtime fix.
+
+## Previous release — Instagram HTTP 429 cooldown (2026-11-22)
 
 `videomorph:instagram-429-20261122`, pinned as
 `sha256:c9d93832831b23bcbc661b2e744a44bf11b7fe7e751e42069cc054940ee6390b`,
@@ -350,7 +403,8 @@ anonymous-first behavior.
 - Cookies file: `/etc/videomorph/cookies/cookies.txt` on the host, available at `/run/videomorph/cookies.txt` inside the container
 - The cookies directory is mounted read-write because yt-dlp updates its cookie jar. Keep the file mode `0600`, owned by the container user `10001:10001`.
 - Supervisor: `videomorph.service`, which runs `/usr/local/libexec/videomorph-run.py`
-- The launcher pins the active image by digest, as recorded above. The preceding `videomorph:feed-retry-20261119` image supports the current state schema and is the immediate rollback target. The YouTube image also supports this state but lacks feed reconnection. Upload413 and GIF images additionally lack regular YouTube handling; GIF needs the upload-cap precaution recorded above. Older Twitter-text/Instagram/clean-caption images do not support animation publication: follow the GIF downgrade precautions below before using them. Pre-button images additionally require the unpublished-control migration.
+- The launcher pins the active image by digest, as recorded above. The immediate rollback target is `videomorph:instagram-429-20261122`, digest `sha256:c9d93832831b23bcbc661b2e744a44bf11b7fe7e751e42069cc054940ee6390b`. It supports the current state schema and preserves the Instagram cooldown, but removes this YouTube runtime fix. Do not restore old state snapshots.
+- Older downgrades are not the immediate rollback target: `videomorph:feed-retry-20261119` additionally loses the Instagram cooldown; `videomorph:youtube-5min-20261106` also lacks feed reconnection. Upload413 and GIF images additionally lack regular YouTube handling; GIF needs the upload-cap precaution recorded above. Older Twitter-text/Instagram/clean-caption images do not support animation publication: follow the GIF downgrade precautions below before using them. Pre-button images additionally require the unpublished-control migration.
 
 The clean-caption release no longer appends publication status to video captions,
 including after publication, cancellation, consent or a duplicate result. Controls
