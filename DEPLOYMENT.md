@@ -9,23 +9,31 @@ The previous host `root@5.61.91.77` was rechecked on 2026-11-01: its service is
 inactive/disabled, with no bot container or `bot.rb` process. Do not start that
 retired instance or update its credentials; the active consumer is on `2.24.29.59`.
 
-## Prepared, not deployed — Instagram share downloads (2026-12-07)
+## Active release — Instagram share downloads (2026-12-07)
 
-Candidate `videomorph:youtube-igshare-20261207` is
+`videomorph:youtube-igshare-20261207` is pinned as
 `sha256:a3e7a12bfc71fbda0e02e0a7f89d8cf4560fa768a62827b885cd43aa7a36a56f`.
+Its 16 release inputs match source commit `524ac500e1dcba5dfef74356a7d54937d457b29f`,
+pushed to GitHub main before the service switched.
 The 28 offline checks passed (277 Ruby tests, 36 Python tests and nine smokes),
 including one post fetch, quality fallback, and stopping on a manifest, media
 or split-track fragment 429. Cookies and production state were not mounted.
 
-Two download-only live checks from the production host were denied **at the first
-anonymous metadata request**: the reported share URL at 18:24 UTC on an earlier
-candidate, then a different previously downloadable public Reel at 18:32 UTC
-on the image above. Neither requested authentication; no Telegram message was
-sent. There is no verified live download for this release yet. Do not repeatedly
-resubmit links or rotate credentials on 429. The service and rollback target below
-have not changed.
+The reported share URL returned HTTP 429 on the first anonymous request at
+18:24 UTC on an earlier candidate; its video was not verified. A separate
+control Reel also returned 429 at 18:32 and 18:48 UTC. At 19:45 UTC, that same
+control Reel downloaded on the production host: one metadata probe, followed
+by a download from those metadata without reopening the post. The file was a
+55.403-second, 38,896,334-byte H.264/AAC MP4. No account cookies were used and
+no Telegram test message was sent. Do not rotate credentials on 429.
 
-## Active release — YouTube extraction and metadata diagnostics (2026-12-04)
+After an independent verifier cleared the live-check blocker, the service
+started on the new image at 19:51:42 UTC. The bot, media workers and feed were
+ready; bot identity, environment, mounts and all seven JSON stores were
+preserved. Private pre-cutover backups, the approval manifest and reports
+are in `/etc/videomorph/runtime-backups/instagram-share-20261207T195141Z/`.
+
+## Previous release — YouTube extraction and metadata diagnostics (2026-12-04)
 
 `videomorph:youtube-fix-20261204`, pinned as
 `sha256:f81275d3f43e41452b8eb242445c81131d609c72331a19d6dd86f518bfea558a`,
@@ -419,7 +427,7 @@ anonymous-first behavior.
 - Cookies file: `/etc/videomorph/cookies/cookies.txt` on the host, available at `/run/videomorph/cookies.txt` inside the container
 - The cookies directory is mounted read-write because yt-dlp updates its cookie jar. Keep the file mode `0600`, owned by the container user `10001:10001`.
 - Supervisor: `videomorph.service`, which runs `/usr/local/libexec/videomorph-run.py`
-- The launcher pins the active image by digest, as recorded above. The immediate rollback target is `videomorph:instagram-429-20261122`, digest `sha256:c9d93832831b23bcbc661b2e744a44bf11b7fe7e751e42069cc054940ee6390b`. It supports the current state schema and preserves the Instagram cooldown, but removes this YouTube runtime fix. Do not restore old state snapshots.
+- The launcher pins the active image by digest. The immediate rollback target is `videomorph:youtube-fix-20261204`, digest `sha256:f81275d3f43e41452b8eb242445c81131d609c72331a19d6dd86f518bfea558a`. Restore the backed-up launcher and restart through systemd; leave current state, environment and cookies in place. This retains the YouTube fix and the original Instagram cooldown but not the single-probe downloader.
 - Older downgrades are not the immediate rollback target: `videomorph:feed-retry-20261119` additionally loses the Instagram cooldown; `videomorph:youtube-5min-20261106` also lacks feed reconnection. Upload413 and GIF images additionally lack regular YouTube handling; GIF needs the upload-cap precaution recorded above. Older Twitter-text/Instagram/clean-caption images do not support animation publication: follow the GIF downgrade precautions below before using them. Pre-button images additionally require the unpublished-control migration.
 
 The clean-caption release no longer appends publication status to video captions,
