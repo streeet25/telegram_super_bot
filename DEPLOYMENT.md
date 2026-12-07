@@ -9,6 +9,22 @@ The previous host `root@5.61.91.77` was rechecked on 2026-11-01: its service is
 inactive/disabled, with no bot container or `bot.rb` process. Do not start that
 retired instance or update its credentials; the active consumer is on `2.24.29.59`.
 
+## Prepared, not deployed — Instagram share downloads (2026-12-07)
+
+Candidate `videomorph:youtube-igshare-20261207` is
+`sha256:a3e7a12bfc71fbda0e02e0a7f89d8cf4560fa768a62827b885cd43aa7a36a56f`.
+The 28 offline checks passed (277 Ruby tests, 36 Python tests and nine smokes),
+including one post fetch, quality fallback, and stopping on a manifest, media
+or split-track fragment 429. Cookies and production state were not mounted.
+
+Two download-only live checks from the production host were denied **at the first
+anonymous metadata request**: the reported share URL at 18:24 UTC on an earlier
+candidate, then a different previously downloadable public Reel at 18:32 UTC
+on the image above. Neither requested authentication; no Telegram message was
+sent. There is no verified live download for this release yet. Do not repeatedly
+resubmit links or rotate credentials on 429. The service and rollback target below
+have not changed.
+
 ## Active release — YouTube extraction and metadata diagnostics (2026-12-04)
 
 `videomorph:youtube-fix-20261204`, pinned as

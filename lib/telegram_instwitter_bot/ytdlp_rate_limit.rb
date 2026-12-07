@@ -16,7 +16,7 @@ class YtdlpRateLimiter
 
   def check!
     remaining = @mutex.synchronize { remaining_seconds }
-    raise YtdlpRateLimited.new(@source_name, retry_after: remaining) if remaining.positive?
+    raise YtdlpRateLimited.new(@source_name, retry_after: remaining, already_paused: true) if remaining.positive?
   end
 
   def reject_if_limited!(error_output)

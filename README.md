@@ -189,7 +189,9 @@ test/media_upload_telegram_smoke.rb` also exercises real compression and Telegra
 multipart serialization against a stubbed 413 response, without network sends.
 
 Instagram first probes and downloads without account cookies, ignoring external
-yt-dlp configuration and browser cookies. If extraction/download fails, it retries
+yt-dlp configuration and browser cookies. After a successful probe, downloads
+and quality selection reuse that video's metadata instead of reopening the post
+or its share redirect. If extraction/download fails, it retries
 once with the configured `YTDLP_COOKIES_FILE` or `YTDLP_COOKIES_FROM_BROWSER`.
 Anonymous success never opens the configured cookie jar. No credentials means no
 duplicate attempt. Timeouts, duration/size limits, local failures, and confirmed
@@ -198,17 +200,22 @@ reaches the chat. A known Instagram audience restriction remains visible even if
 the authenticated fallback returns an uninformative HTTP 400. This does not change
 Instagram account settings or guarantee access to restricted posts.
 
-An explicit Instagram HTTP 429 stops the current attempt immediately: no quality
+Segmented Instagram downloads stop on an unavailable fragment instead of sending a
+partial video. A reported Instagram HTTP 429 (including a manifest warning from an
+otherwise successful probe) stops the current attempt: no quality
 fallback, cookie retry or legacy fetch. Partial download files are removed. A
 shared, thread-safe 120-second cooldown prevents new Instagram requests across
 media workers; it is checked before metadata and each format attempt. Users see
-the remaining pause and are asked to resend afterwards. There is no sleeping
+whether Instagram just returned 429 or the bot is still on its local cooldown;
+the remaining interval is a minimum, not an estimate from Instagram. There is no sleeping
 worker, automatic replay or delayed publication. Other providers are unaffected.
 Only a new observed 429 extends the pause, not incoming links; already in-flight
 requests may still finish. The monotonic cooldown is process-local and is reset
 on restart. This reduces excess requests but cannot guarantee Instagram access
 after two minutes, repair rejected cookies, or bypass a server-side restriction.
 Run `ruby test/ytdlp_rate_limit_test.rb` for cooldown/concurrency coverage.
+`python3 test/instagram_share_smoke.py` uses loopback and real yt-dlp/ffmpeg
+to check a successful single-page download and a media server returning 429.
 
 The shared downloader prefers combined MP4 files, then merges separate video and
 audio tracks with ffmpeg. It can also download genuinely silent videos, but never

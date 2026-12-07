@@ -2,6 +2,7 @@
 
 require_relative 'media_errors'
 require_relative 'ytdlp_rate_limit'
+require 'tempfile'
 
 def find_executable(executable_name)
   ENV["PATH"].split(File::PATH_SEPARATOR).each do |dir|
@@ -238,11 +239,14 @@ def ytdlp_cookie_args
   end
 end
 
-def ytdlp_network_args
+def ytdlp_network_args(source_name = nil)
+  # For Instagram, don't retry a rate-limited segment or skip it and report
+  # a partial video as successful. Let the shared limiter see the first error.
+  fragments = source_name == 'Instagram' ? ['--fragment-retries', '0', '--abort-on-unavailable-fragments'] : ['--fragment-retries', '1']
   [
     "--socket-timeout", YTDLP_SOCKET_TIMEOUT_SECONDS.to_s,
     "--retries", "1",
-    "--fragment-retries", "1"
+    *fragments
   ]
 end
 
@@ -251,8 +255,9 @@ def parse_ytdlp_json(stdout)
   return nil unless json_line
 
   JSON.parse(json_line)
-rescue JSON::ParserError => e
-  puts "yt-dlp metadata parse error: #{e.message}"
+rescue JSON::ParserError
+  # The parser exception can contain signed URLs or headers from the probe.
+  puts 'yt-dlp metadata parse error: invalid JSON'
   nil
 end
 
@@ -347,6 +352,19 @@ def ytdlp_download_failure_message(error_output, source_name:)
   end
 end
 
+def ytdlp_log_error(error_output, source_name)
+  case source_name
+  when 'YouTube' then "YouTube: #{ytdlp_youtube_failure_reason(error_output) || :unknown}"
+  when 'Instagram'
+    # Download errors may include signed CDN URLs; keep the status, not the URL.
+    status = error_output[/\bHTTP(?:\s*Error|\s+status(?:\s+code)?)?\s*[:=]?\s*([45]\d\d)\b/i, 1]
+    return "Instagram: HTTP #{status}" if status
+
+    "Instagram: #{ytdlp_failure_reason(error_output, source_name: source_name) || :extraction_failed}"
+  else error_output
+  end
+end
+
 def probe_ytdlp_media_info(ytdlp_path, post_url, cookie_args, require_success: false, source_name: "этого источника", extra_args: [])
   ytdlp_rate_limiter(source_name)&.check!
   cmd = [
@@ -355,19 +373,22 @@ def probe_ytdlp_media_info(ytdlp_path, post_url, cookie_args, require_success: f
     # A post can expose several media entries (including a quoted post). Keep the
     # extractor's first entry instead of later choosing a downloaded file by name.
     "--playlist-items", "1",
-    # A successful metadata-only YouTube probe may still report why it only
-    # found storyboards. Keep those warnings for classification, not display.
-    *(source_name == 'YouTube' ? [] : ['--no-warnings']),
+    # Both providers can exit successfully while reporting an inaccessible
+    # manifest on stderr. Keep warnings for classification, never for display.
+    *(%w[YouTube Instagram].include?(source_name) ? [] : ['--no-warnings']),
     "--no-progress",
     "--dump-json",
     "--skip-download",
     *extra_args,
-    *ytdlp_network_args,
+    *ytdlp_network_args(source_name),
     *cookie_args,
     post_url
   ]
 
   result = run_command_with_limits(*cmd, timeout_seconds: YTDLP_PROBE_TIMEOUT_SECONDS)
+  # A CDN manifest can return 429 even if the extractor emits fallback JSON.
+  # Inspect stderr, not the JSON/title; don't misclassify this as "no video".
+  ytdlp_rate_limiter(source_name)&.reject_if_limited!(result.stderr) if result.status&.success?
   if result.timed_out
     raise MediaDownloadBlocked, "Ссылка слишком долго отдает метаданные. Пропускаю, чтобы не подвесить бота."
   end
@@ -375,8 +396,7 @@ def probe_ytdlp_media_info(ytdlp_path, post_url, cookie_args, require_success: f
   unless result.status&.success?
     error_output = command_error_output(result)
     unless error_output.empty?
-      logged_error = source_name == 'YouTube' ? "YouTube: #{ytdlp_youtube_failure_reason(error_output) || :unknown}" : error_output
-      puts "yt-dlp metadata error: #{logged_error}"
+      puts "yt-dlp metadata error: #{ytdlp_log_error(error_output, source_name)}"
     end
     ytdlp_rate_limiter(source_name)&.reject_if_limited!(error_output)
     if source_name != 'YouTube' && ytdlp_no_video?(error_output)
@@ -475,6 +495,30 @@ def instagram_ytdlp_formats
   [best_mp4, *default_ytdlp_formats.reject { |format| format == best_mp4 }]
 end
 
+def each_ytdlp_download_format(formats, source_name:, post_url:, media_info:)
+  unless source_name == 'Instagram'
+    formats.each { |format| yield format, [post_url] }
+    return
+  end
+
+  unless media_info.fetch('_type', 'video') == 'video'
+    raise MediaDownloadBlocked, 'Instagram не вернул данные самого видео.'
+  end
+
+  # --load-info-json normally reopens webpage_url after a download error.
+  # Keep only the resolved video, not page fallbacks, follow-up URLs or the
+  # probe's format selection. yt-dlp can now reselect from the original formats.
+  discard = %w[webpage_url original_url additional_urls requested_downloads requested_formats]
+  snapshot = media_info.reject { |key, _| discard.include?(key) }
+  # May contain signed URLs/headers: 0600, outside the directory of sendable
+  # files, unlinked even on an exception or a return from inside the block.
+  Tempfile.create(['ig-video-info-', '.json']) do |file|
+    file.write(JSON.generate(snapshot))
+    file.flush
+    formats.each { |format| yield format, ['--load-info-json', file.path] }
+  end
+end
+
 def download_video_with_ytdlp(
   post_url,
   tmp_prefix,
@@ -537,7 +581,7 @@ def download_video_with_ytdlp(
   last_error_output = nil
   download_limit_hit = false
 
-  format_candidates.each do |format|
+  each_ytdlp_download_format(format_candidates, source_name: source_name, post_url: post_url, media_info: media_info) do |format, input|
     # Another media worker may have encountered 429 since our metadata probe.
     ytdlp_rate_limiter(source_name)&.check!
     tmp_dir = Dir.mktmpdir(tmp_prefix)
@@ -552,13 +596,14 @@ def download_video_with_ytdlp(
       "--concurrent-fragments", "1",
       "--merge-output-format", "mp4",
       *extra_args,
-      *ytdlp_network_args,
+      *ytdlp_network_args(source_name),
+      *(source_name == 'Instagram' ? ['--abort-on-error'] : []),
       "-f", format,
       "-o", output_template
     ]
     cmd.concat(["--max-filesize", filesize_limit_arg]) if filesize_limit_arg
     cmd.concat(cookie_args)
-    cmd << post_url
+    cmd.concat(input)
 
     result = run_command_with_limits(
       *cmd,
@@ -582,8 +627,7 @@ def download_video_with_ytdlp(
     unless result.status&.success?
       error_output = command_error_output(result)
       unless error_output.empty?
-        logged_error = source_name == 'YouTube' ? "YouTube: #{ytdlp_youtube_failure_reason(error_output) || :unknown}" : error_output
-        puts "yt-dlp error (format #{format}): #{logged_error}"
+        puts "yt-dlp error (format #{format}): #{ytdlp_log_error(error_output, source_name)}"
       end
       FileUtils.remove_entry(tmp_dir) if Dir.exist?(tmp_dir)
       ytdlp_rate_limiter(source_name)&.reject_if_limited!(error_output)

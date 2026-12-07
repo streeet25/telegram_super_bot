@@ -19,6 +19,7 @@ class YtdlpDownloadTest < Minitest::Test
   def setup
     @saved_format = ENV.delete('YTDLP_FORMAT')
     @calls, @dirs, @upload_limits = [], [], []
+    @snapshots = []
     @now = 100.0
     @limiter = YtdlpRateLimiter.new('Instagram', clock: -> { @now })
   end
@@ -35,11 +36,15 @@ class YtdlpDownloadTest < Minitest::Test
       current_outcome = outcome.is_a?(Array) ? outcome.shift : outcome
       raise 'Unexpected extra yt-dlp call' unless current_outcome
       if (index = args.index('-o'))
+        if (info_option = args.index('--load-info-json'))
+          snapshot_path = args.fetch(info_option + 1)
+          @snapshots << [snapshot_path, File.stat(snapshot_path).mode & 0o777, JSON.parse(File.read(snapshot_path))]
+        end
         file = args[index + 1].sub('%(id)s.%(ext)s', 'fixture.mp4')
         @dirs << File.dirname(file)
         File.write(file, 'merged fixture') unless current_outcome == :filesize_skip
         output = [:filesize_error, :filesize_skip].include?(current_outcome) ? 'File is larger than max-filesize' : ''
-        output = 'HTTP Error 429: Too Many Requests' if current_outcome == :download_429
+        output = 'HTTP Error 429: Too Many Requests https://media.invalid/?signature=private-fixture' if current_outcome == :download_429
         if current_outcome == :other_worker_429
           begin
             @limiter.reject_if_limited!('HTTP Error 429')
@@ -152,13 +157,26 @@ class YtdlpDownloadTest < Minitest::Test
   end
 
   def test_other_provider_probe_warning_does_not_change_metadata_or_flags
-    %w[Instagram Twitter/X Threads].each do |source|
+    %w[Twitter/X Threads].each do |source|
       captured = []
       download(source_name: source, probe_warning: 'WARNING: n challenge solving failed',
                metadata_validator: ->(info) { captured << info })
       assert_equal [{ 'id' => 'fixture' }], captured
       assert_includes @calls[-2].first, '--no-warnings'
     end
+  end
+
+  def test_instagram_429_warning_on_successful_probe_stops_download_and_sets_cooldown
+    warning = 'WARNING: Failed to download MPD manifest: HTTP Error 429: Too Many Requests'
+    assert_raises(YtdlpRateLimited) { download([:success], instagram_wrapper: true, probe_warning: warning) }
+    assert_raises(YtdlpRateLimited) { download([:success], instagram_wrapper: true) }
+    assert_equal 1, @calls.size
+    refute_includes @calls.first.first, '--no-warnings'
+    refute_includes @calls.first.first, '--cookies'
+  end
+
+  def test_instagram_never_uses_video_title_as_a_429_warning
+    assert File.file?(download(instagram_wrapper: true, info: { 'id' => 'fixture', 'title' => 'HTTP Error 429' }))
   end
 
   def test_twitter_gif_uses_animation_upload_size_limit_but_regular_video_does_not
@@ -173,6 +191,34 @@ class YtdlpDownloadTest < Minitest::Test
     download
     args = @calls.last.first
     assert_equal ENV['YTDLP_FORMAT'], args[args.index('-f') + 1]
+  end
+
+  def test_instagram_reselects_formats_from_private_probe_data_without_reopening_the_post
+    post = 'https://www.instagram.com/reel/fixture/'
+    formats = %w[hi low].map { |id| { 'format_id' => id, 'url' => "https://media.invalid/#{id}" } }
+    info = { '_type' => 'video', 'id' => 'fixture', 'formats' => formats, 'webpage_url' => post,
+             'original_url' => post, 'additional_urls' => [post], 'requested_downloads' => [formats.first] }
+    file = download([:success, :format_error, :success], info: info, instagram_wrapper: true)
+    assert File.file?(file)
+    assert_equal [post], @calls.flat_map { |args, _| args.select { |arg| arg == post } }
+    assert_equal 2, @snapshots.size
+    @snapshots.each do |path, mode, data|
+      assert_equal 0o600, mode
+      assert_equal formats, data.fetch('formats')
+      assert_equal 'fixture', data.fetch('id')
+      %w[webpage_url original_url additional_urls requested_downloads].each { |field| refute data.key?(field) }
+      refute File.exist?(path)
+    end
+    refute_equal @calls[1].first[@calls[1].first.index('-f') + 1], @calls[2].first[@calls[2].first.index('-f') + 1]
+  end
+
+  def test_instagram_snapshot_cannot_dispatch_unresolved_entries_or_retry_with_credentials
+    error = assert_raises(MediaDownloadBlocked) do
+      download([:success], info: { '_type' => 'url', 'url' => 'https://example.invalid/' }, instagram_wrapper: true)
+    end
+    refute_kind_of YtdlpExtractionFailed, error
+    assert_equal 1, @calls.size
+    assert_empty @dirs
   end
 
   def test_oversized_download_is_stopped_and_partial_files_removed
@@ -256,11 +302,15 @@ class YtdlpDownloadTest < Minitest::Test
   end
 
   def test_full_instagram_path_stops_at_first_download_429
-    assert_raises(YtdlpRateLimited) { download([:success, :download_429], instagram_wrapper: true) }
+    stdout, stderr = capture_io do
+      assert_raises(YtdlpRateLimited) { download([:success, :download_429], instagram_wrapper: true) }
+    end
+    refute_includes stdout + stderr, 'private-fixture'
     assert_equal 2, @calls.size
     @calls.each { |args, _| refute_includes args, '--cookies' }
     assert_equal 1, @dirs.size
     refute Dir.exist?(@dirs.first)
+    @snapshots.each { |path, _, _| refute File.exist?(path) }
   end
 
   def test_authenticated_429_remains_a_rate_limit_and_starts_cooldown

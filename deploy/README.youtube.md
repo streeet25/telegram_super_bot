@@ -1,6 +1,7 @@
 # Isolated YouTube release build
 
-Run `python3 deploy/build_youtube.py --tag videomorph:youtube-fix-20261204`
+Choose a new candidate tag (do not overwrite a retained release); for example run
+`python3 deploy/build_youtube.py --tag videomorph:youtube-igshare-20261207`
 from a checkout containing the reviewed source. Docker must use the local daemon
 that has the retained `videomorph:instagram-429-20261122` release. The builder
 verifies its exact image ID before and after building; a missing/mismatched base
@@ -29,6 +30,9 @@ The upstream fix is documented in the
 and [YouTube challenge issue 18123](https://github.com/yt-dlp/yt-dlp/issues/18123).
 No automatic runtime update or remote JavaScript component download is enabled.
 
+The current checkout also packages Instagram's single-probe downloader, cooldown
+messages and loopback regression test. Use the source commit recorded in
+`DEPLOYMENT.md` when reproducing an earlier release.
 This command only builds. Run the offline suite, runtime smoke, download-only live
 checks, independent verifier and built-in Code Review before deployment. Push the
 reviewed source first; follow `DEPLOYMENT.md` for state backup, pinned launcher,

@@ -40,6 +40,12 @@ class YoutubeBuildTest(unittest.TestCase):
                 contexts.append(context)
                 self.assertEqual(context.stat().st_mode & 0o777, 0o700)
                 self.assertTrue((context / 'deploy/requirements-youtube.txt').is_file())
+                # The shared downloader relies on the updated cooldown classes;
+                # the release context must also carry their regression checks.
+                for name in ('lib/telegram_instwitter_bot/media_errors.rb',
+                             'lib/telegram_instwitter_bot/ytdlp_rate_limit.rb',
+                             'test/ytdlp_rate_limit_test.rb', 'test/instagram_share_smoke.py'):
+                    self.assertTrue((context / name).is_file(), name)
                 self.assertEqual({p.relative_to(context).as_posix() for p in context.rglob('*') if p.is_file()},
                                  set(builder.FILES))
                 self.assertNotIn('--privileged', command)

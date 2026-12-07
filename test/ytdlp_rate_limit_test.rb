@@ -40,6 +40,16 @@ class YtdlpRateLimitTest < Minitest::Test
     assert_nil @limiter.check!
   end
 
+  def test_local_cooldown_and_fresh_instagram_429_have_distinct_replies
+    fresh = assert_raises(YtdlpRateLimited) { @limiter.reject_if_limited!('HTTP Error 429') }
+    @now += 63
+    waiting = assert_raises(YtdlpRateLimited) { @limiter.check! }
+    assert_match(/429/, fresh.message)
+    assert_match(/ещё на паузе/i, waiting.message)
+    assert_match(/57 сек/, waiting.message)
+    refute_equal fresh.message.sub('120', '57'), waiting.message
+  end
+
   def test_new_in_flight_429_extends_cooldown
     block!
     @now += 60

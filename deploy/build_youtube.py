@@ -14,8 +14,9 @@ BASE_ID = 'sha256:c9d93832831b23bcbc661b2e744a44bf11b7fe7e751e42069cc054940ee639
 FILES = (
     'README.md',
     'lib/telegram_instwitter_bot/youtube.rb', 'lib/telegram_instwitter_bot/ytdlp.rb',
+    'lib/telegram_instwitter_bot/media_errors.rb', 'lib/telegram_instwitter_bot/ytdlp_rate_limit.rb',
     'test/youtube_video_test.rb', 'test/ytdlp_download_test.rb', 'test/youtube_runtime_smoke.py',
-    'test/youtube_build_test.py',
+    'test/youtube_build_test.py', 'test/ytdlp_rate_limit_test.rb', 'test/instagram_share_smoke.py',
     'deploy/Dockerfile.youtube', 'deploy/requirements-youtube.txt', 'deploy/yt-dlp-youtube',
     'deploy/build_youtube.py', 'deploy/README.youtube.md',
 )

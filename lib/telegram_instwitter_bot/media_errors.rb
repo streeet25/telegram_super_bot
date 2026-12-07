@@ -7,10 +7,10 @@ class MediaWithoutVideo < StandardError; end
 class YtdlpRateLimited < MediaDownloadBlocked
   attr_reader :retry_after
 
-  def initialize(source_name, retry_after:)
+  def initialize(source_name, retry_after:, already_paused: false)
     @retry_after = retry_after
-    super("#{source_name} временно ограничил запросы с сервера (429). " \
-          "Пауза #{retry_after} сек. Пришли ссылку ещё раз после паузы.")
+    reason = already_paused ? "Бот ещё на паузе после ответа #{source_name} (429)." : "#{source_name} отклонил запрос: слишком много обращений (429)."
+    super("#{reason} Пришли ссылку ещё раз не раньше чем через #{retry_after} сек. Ограничение может длиться дольше.")
   end
 end
 
