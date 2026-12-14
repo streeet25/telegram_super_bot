@@ -9,7 +9,28 @@ The previous host `root@5.61.91.77` was rechecked on 2026-11-01: its service is
 inactive/disabled, with no bot container or `bot.rb` process. Do not start that
 retired instance or update its credentials; the active consumer is on `2.24.29.59`.
 
-## Active release — Instagram share downloads (2026-12-07)
+## Active release — silent YouTube duration skips (2026-12-14)
+
+`videomorph:youtube-silent-20261214` is pinned as
+`sha256:fc7f38751d9475a48fd894b6258bb12c2a44152d82a754ec9b06f80b16767262`.
+All 16 build inputs match `d0d51fa3b878f73d738d7b8f6fb6bf5ce39f53c0`,
+verified on GitHub main before rollout. YouTube videos confirmed over 300 seconds
+are skipped without a reply, including in mixed batches and after the file check.
+Exactly 300 seconds remains eligible. Unknown duration and access errors are
+still reported.
+
+The image passed 278 Ruby tests, 36 Python tests and nine smoke checks.
+Both anonymous YouTube probes required sign-in. With a disposable copy of
+the normal cookie jar, the Shorts control downloaded as a 37.227-second
+H.264/AAC MP4. The 2,836-second example needed one probe, no media download
+and no reply attempt. No test messages were sent to Telegram.
+
+The service started at 14:49:15 UTC with the bot, media workers and feed ready,
+no startup errors or automatic restarts, the same environment and mounts, and
+seven valid JSON stores. The pre-cutover launcher, private snapshots and reports
+are in `/etc/videomorph/runtime-backups/youtube-silent-20261214T144914Z/`.
+
+## Previous release — Instagram share downloads (2026-12-07)
 
 `videomorph:youtube-igshare-20261207` is pinned as
 `sha256:a3e7a12bfc71fbda0e02e0a7f89d8cf4560fa768a62827b885cd43aa7a36a56f`.
@@ -427,7 +448,7 @@ anonymous-first behavior.
 - Cookies file: `/etc/videomorph/cookies/cookies.txt` on the host, available at `/run/videomorph/cookies.txt` inside the container
 - The cookies directory is mounted read-write because yt-dlp updates its cookie jar. Keep the file mode `0600`, owned by the container user `10001:10001`.
 - Supervisor: `videomorph.service`, which runs `/usr/local/libexec/videomorph-run.py`
-- The launcher pins the active image by digest. The immediate rollback target is `videomorph:youtube-fix-20261204`, digest `sha256:f81275d3f43e41452b8eb242445c81131d609c72331a19d6dd86f518bfea558a`. Restore the backed-up launcher and restart through systemd; leave current state, environment and cookies in place. This retains the YouTube fix and the original Instagram cooldown but not the single-probe downloader.
+- The launcher pins the active image by digest. The immediate rollback target is `videomorph:youtube-igshare-20261207`, digest `sha256:a3e7a12bfc71fbda0e02e0a7f89d8cf4560fa768a62827b885cd43aa7a36a56f`. Restore only the launcher from the December 14 backup and restart through systemd; leave current state, environment and cookies in place. This restores the duration reply without losing the Instagram single-probe downloader.
 - Older downgrades are not the immediate rollback target: `videomorph:feed-retry-20261119` additionally loses the Instagram cooldown; `videomorph:youtube-5min-20261106` also lacks feed reconnection. Upload413 and GIF images additionally lack regular YouTube handling; GIF needs the upload-cap precaution recorded above. Older Twitter-text/Instagram/clean-caption images do not support animation publication: follow the GIF downgrade precautions below before using them. Pre-button images additionally require the unpublished-control migration.
 
 The clean-caption release no longer appends publication status to video captions,
