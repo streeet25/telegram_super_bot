@@ -5,6 +5,8 @@ require_relative 'media_errors'
 
 YOUTUBE_VIDEO_MAX_DURATION_SECONDS = 300
 
+class YouTubeVideoTooLong < MediaDownloadBlocked; end
+
 def youtube_video_reference(link)
   uri = URI.parse(link.to_s)
   return nil unless %w[http https].include?(uri.scheme) && !uri.userinfo && [80, 443].include?(uri.port)
@@ -34,9 +36,7 @@ def validate_youtube_duration!(value)
   unless duration && duration.finite? && duration.positive?
     raise MediaDownloadBlocked, 'Не удалось проверить длительность YouTube-видео. Скачиваю только ролики до 5 минут.'
   end
-  if duration > YOUTUBE_VIDEO_MAX_DURATION_SECONDS
-    raise MediaDownloadBlocked, 'YouTube-видео длиннее 5 минут — пропускаю. Пришли ролик до 5 минут включительно.'
-  end
+  raise YouTubeVideoTooLong if duration > YOUTUBE_VIDEO_MAX_DURATION_SECONDS
 end
 
 def validate_youtube_metadata!(info)
@@ -83,8 +83,10 @@ def download_youtube_video(link)
   path
 rescue => error
   cleanup_media_path(path) if path
+  return nil if error.is_a?(YouTubeVideoTooLong)
+
   if error.is_a?(MediaWithoutVideo)
-    # Unlike a text-only tweet, an explicit YouTube link must not fail silently.
+    # Missing formats are still an error, not a duration-based skip.
     raise MediaDownloadBlocked, 'YouTube не отдал видео: оно недоступно или нет подходящего видеоформата.'
   end
   raise

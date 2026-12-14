@@ -57,8 +57,7 @@ class YoutubeVideoTest < Minitest::Test
   def test_five_minutes_is_inclusive_but_not_one_fraction_more
     [1, 299.99, 300, '300.0'].each { |duration| validate_youtube_duration!(duration) }
     [300.01, 301, 600].each do |duration|
-      error = assert_raises(MediaDownloadBlocked) { validate_youtube_duration!(duration) }
-      assert_match(/длиннее 5 минут/, error.message)
+      assert_raises(YouTubeVideoTooLong) { validate_youtube_duration!(duration) }
     end
   end
 
@@ -142,8 +141,7 @@ class YoutubeVideoTest < Minitest::Test
       { 'vcodec' => 'none', 'ext' => 'mhtml', 'protocol' => 'mhtml', 'url' => 'https://example.invalid/preview' }
     ] }
     with_pipeline(info: info) do |download|
-      error = assert_raises(MediaDownloadBlocked) { download.call }
-      assert_match(/длиннее 5 минут/, error.message)
+      assert_nil download.call
       assert_equal 1, @commands.size
       assert_empty @temporary_dirs
     end
@@ -194,8 +192,7 @@ class YoutubeVideoTest < Minitest::Test
 
   def test_long_video_still_rejected_by_duration_before_successful_probe_challenge_warning
     with_pipeline(info: { 'duration' => 2836, 'formats' => [] }, probe_warning: 'WARNING: n challenge solving failed') do |download|
-      error = assert_raises(MediaDownloadBlocked) { download.call }
-      assert_match(/длиннее 5 минут/, error.message)
+      assert_nil download.call
       assert_equal 1, @commands.size
       assert_empty @temporary_dirs
     end
@@ -233,8 +230,7 @@ class YoutubeVideoTest < Minitest::Test
     %w[not_live is_live was_live].each do |status|
       with_pipeline(info: { 'duration' => 301, 'live_status' => status, 'formats' => [] },
                     probe_warning: 'WARNING: Sign in to confirm your age') do |download|
-        error = assert_raises(MediaDownloadBlocked) { download.call }
-        assert_match(/длиннее 5 минут/, error.message)
+        assert_nil download.call
         assert_equal 1, @commands.size
         assert_empty @temporary_dirs
       end
@@ -395,8 +391,7 @@ class YoutubeVideoTest < Minitest::Test
   def test_confirmed_overlong_duration_still_precedes_a_captcha_requirement
     with_pipeline(info: { 'duration' => 301, 'formats' => [] },
                   probe_warning: 'Video unavailable. YouTube is requiring a captcha challenge before playback') do |download|
-      error = assert_raises(MediaDownloadBlocked) { download.call }
-      assert_match(/длиннее 5 минут/, error.message)
+      assert_nil download.call
       assert_equal 1, @commands.size
       assert_empty @temporary_dirs
     end
@@ -413,17 +408,24 @@ class YoutubeVideoTest < Minitest::Test
 
   def test_metadata_limit_is_checked_before_downloading_bytes
     with_download(metadata_duration: 301, file_duration: '10') do |path|
-      assert_raises(MediaDownloadBlocked) { download_youtube_video(URL) }
+      assert_nil download_youtube_video(URL)
       assert_nil path.call
     end
   end
 
-  def test_final_file_duration_is_checked_and_rejected_file_removed
-    [nil, '300.1', '900'].each do |duration|
-      with_download(metadata_duration: 299, file_duration: duration) do |path|
-        assert_raises(MediaDownloadBlocked) { download_youtube_video(URL) }
-        refute Dir.exist?(File.dirname(path.call))
-      end
+  def test_unknown_file_duration_is_still_reported_and_file_removed
+    with_download(metadata_duration: 299, file_duration: nil) do |path|
+      _sends, notices = run_job(type: :video_link_batch, items: extract_video_link_items(URL))
+      assert_equal 1, notices.size
+      assert_match(/проверить длительность/, notices.first)
+      refute Dir.exist?(File.dirname(path.call))
+    end
+  end
+
+  def test_overlong_file_is_silently_skipped_and_removed
+    with_download(metadata_duration: 299, file_duration: '300.1') do |path|
+      assert_equal [[], []], run_job(type: :video_link_batch, items: extract_video_link_items(URL))
+      refute Dir.exist?(File.dirname(path.call))
     end
   end
 
@@ -435,9 +437,13 @@ class YoutubeVideoTest < Minitest::Test
     end
   end
 
-  def test_shorts_use_same_five_minute_limit
-    with_download(metadata_duration: 301, file_duration: '301') do
-      assert_raises(MediaDownloadBlocked) { download_youtube_shorts_video("https://www.youtube.com/shorts/#{ID}") }
+  def test_overlong_youtube_links_are_silent_in_batches_and_legacy_shorts_jobs
+    with_download(metadata_duration: 301, file_duration: '301') do |path|
+      [URL, variants[2], variants[3]].each do |link|
+        assert_equal [[], []], run_job(type: :video_link_batch, items: extract_video_link_items(link))
+      end
+      assert_equal [[], []], run_job(type: :youtube_shorts_video, link: variants[3])
+      assert_nil path.call
     end
   end
 
@@ -466,22 +472,33 @@ class YoutubeVideoTest < Minitest::Test
     end
   end
 
-  def test_delivery_preserves_per_video_controls_and_excludes_overlong_clip
-    items = [{ source: :youtube, link: 'long', feed_control: :ignored },
-             { source: :youtube, link: URL, feed_control: :control, feed_context: { one_off: true } }]
+  def run_job(job)
     sends, notices = [], []
-    downloader = lambda do |item|
-      raise MediaDownloadBlocked, 'YouTube-видео длиннее 5 минут' if item[:link] == 'long'
-      { path: 'fixture', source: 'youtube', link: item[:link] }
-    end
-    stub(:download_video_item, downloader) do
-      stub(:safe_send_message, ->(*args) { notices << args.last }) do
-        stub(:send_video_file, ->(*args, **opts) { sends << opts }) { capture_io { process_video_link_batch(nil, 1, items) } }
+    send_video = ->(_bot, _chat, path, *_, **opts) { sends << opts if path }
+    stub(:safe_send_message, ->(*args) { notices << args.last }) do
+      stub(:send_video_file, send_video) do
+        stub(:send_video_album, ->(*) { flunk 'unexpected album' }) do
+          capture_io { process_media_job(nil, job.merge(chat_id: 1)) }
+        end
       end
     end
-    assert_equal 1, sends.size
-    assert_equal 1, notices.size
-    assert_equal :control, sends.first[:feed_control]
-    assert_equal({ one_off: true }, sends.first[:feed_context])
+    [sends, notices]
+  end
+
+  def test_delivery_preserves_per_video_controls_and_silently_excludes_overlong_clip
+    items = [{ source: :youtube, link: URL, feed_control: :ignored },
+             { source: :threads, link: 'other', feed_control: :control, feed_context: { one_off: true } }]
+    with_download(metadata_duration: 301, file_duration: '301') do
+      stub(:download_threads_video, 'fixture') do
+        stub(:video_upload_metadata, {}) do
+          sends, notices = run_job(type: :video_link_batch, items: items)
+          assert_empty notices
+          assert_equal 1, sends.size
+          assert_equal 'other', sends.first[:source_link]
+          assert_equal :control, sends.first[:feed_control]
+          assert_equal({ one_off: true }, sends.first[:feed_context])
+        end
+      end
+    end
   end
 end

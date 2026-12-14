@@ -114,7 +114,8 @@ individual live URLs (live/upcoming/archived streams remain blocked by the exist
 safety policy). Channels and playlist-only URLs are ignored; a watch URL with a
 playlist or timestamp still downloads only that single full video. Duration must
 be known and at most 300 seconds both in extraction metadata and the final file;
-longer videos are rejected, never trimmed. The other providers' limits are unchanged.
+longer videos are silently skipped, never trimmed. Other links in the same
+message are still processed. The other providers' limits are unchanged.
 Equivalent YouTube URL forms share a video-ID duplicate key, compatible with old
 Shorts receipts. Repeated variants in one message are merged before consent, with
 `-` taking precedence. The same publication controls, privacy, 30-second delay,
